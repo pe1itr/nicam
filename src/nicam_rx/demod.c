@@ -621,23 +621,30 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
     }
 
     const size_t bytes_per_iq = cfg->iq_format == IQ_FORMAT_S16 ? 4 : 2;
-    const size_t raw_bytes = (size_t)cfg->chunk_bytes;
-    uint8_t *raw = (uint8_t *)malloc(raw_bytes);
-    uint8_t *chunk_bits = (uint8_t *)malloc((raw_bytes / bytes_per_iq + 1) * 2);
-    if (raw == NULL || chunk_bits == NULL) {
-        free(raw);
-        free(chunk_bits);
+    const size_t input_cap = (size_t)cfg->chunk_bytes / bytes_per_iq;
+    const size_t raw_bytes = input_cap * bytes_per_iq;
+    const int convert_rate = cfg->input_sample_rate != cfg->sample_rate;
+    const double capacity = ceil((double)input_cap * cfg->sample_rate / cfg->input_sample_rate) + 8;
+    if (capacity >= SIZE_MAX / sizeof(complexd) - 1) {
         free(hps);
         return 1;
     }
-
+    const size_t output_cap = (size_t)capacity;
+    uint8_t *raw = malloc(raw_bytes);
+    uint8_t *chunk_bits = malloc(2 * output_cap);
+    /* Slot zero holds the sample preceding this block for timing interpolation. */
+    complexd *input = calloc(input_cap + 1, sizeof(*input));
+    complexd *converted = convert_rate ? calloc(output_cap + 1, sizeof(*converted)) : NULL;
+    int result = 0;
     Resampler resampler;
-    if (init_resampler(&resampler, cfg->input_sample_rate, cfg->sample_rate) != 0) {
-        free(raw);
-        free(chunk_bits);
-        free(hps);
-        return 1;
+    if (!raw || !chunk_bits || !input || (convert_rate && !converted) ||
+        init_resampler(&resampler, cfg->input_sample_rate, cfg->sample_rate) != 0) {
+        fprintf(stderr, "cannot initialize IQ buffers\n");
+        result = 1;
+        goto cleanup;
     }
+    complexd *block = convert_rate ? converted : input;
+    int have_previous = 0;
 
     int16_t last_pcm[PCM_SAMPLES] = {0};
     int16_t last_output[2] = {0, 0};
@@ -646,8 +653,10 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
     int pending_conceal_frames = 0;
     int adaptive_frames = 0;
     int adaptive_bad_frames = 0;
+    size_t concealed_frames = 0;
     int adaptive_align_drops = 0;
     int adaptive_sync_bit_drops = 0;
+    size_t discarded_since_frame = 0;
     int adaptive_last_stat_frame = 0;
     int adaptive_last_json_frame = 0;
     int bad_rate_base_frames = 0;
@@ -663,57 +672,25 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
     while (1) {
         int got = read_exactish(raw, raw_bytes);
         if (got <= 0) {
+            if (got < 0) result = 1;
             break;
         }
-        complexd *samples = NULL;
-        size_t sample_count = raw_to_samples(raw, (size_t)got, cfg, &samples);
-        if (sample_count == 0 || samples == NULL) {
-            free(samples);
-            continue;
+        size_t count = convert_iq(raw, (size_t)got, cfg, input + 1);
+        if (convert_rate) {
+            resample_linear_stream(&resampler, input + 1, count, block + 1, output_cap, &count);
         }
-        size_t resampled_cap = (size_t)ceil((double)sample_count * (double)cfg->sample_rate / (double)cfg->input_sample_rate) + 8;
-        complexd *resampled = (complexd *)malloc(resampled_cap * sizeof(complexd));
-        size_t resampled_count = 0;
-        if (resampled == NULL) {
-            free(samples);
-            continue;
-        }
-        resample_linear_stream(&resampler, samples, sample_count, resampled, resampled_cap, &resampled_count);
-        if (resampled_count == 0) {
-            free(samples);
-            free(resampled);
-            continue;
-        }
-        complexd *frontend_alloc = NULL;
-        complexd *frontend_out = resampled;
-        if (frontend->taps_len > 0) {
-            frontend_alloc = (complexd *)malloc(resampled_count * sizeof(complexd));
-            if (frontend_alloc == NULL) {
-                free(samples);
-                free(resampled);
-                continue;
-            }
-            filter_frontend_stream(frontend, resampled, resampled_count, frontend_alloc);
-            frontend_out = frontend_alloc;
-        }
-        complexd *filtered = frontend_out;
-        complexd *filtered_alloc = NULL;
-        if (cfg->matched_filter) {
-            filtered_alloc = (complexd *)malloc(resampled_count * sizeof(complexd));
-            if (filtered_alloc == NULL) {
-                free(samples);
-                free(resampled);
-                free(frontend_alloc);
-                continue;
-            }
-            filter_iq_stream(matched, frontend_out, resampled_count, filtered_alloc);
-            filtered = filtered_alloc;
-        }
+        if (!count) continue;
+        if (frontend->taps_len) filter_iq_stream(frontend, block + 1, count, block + 1);
+        if (matched->taps_len) filter_iq_stream(matched, block + 1, count, block + 1);
 
         for (size_t hyp = 0; hyp < hyp_count; hyp++) {
-            size_t nbits = adaptive_process_samples(&hps[hyp], cfg, filtered, resampled_count, chunk_bits);
+            size_t nbits = adaptive_process_samples(&hps[hyp], cfg, block + 1 - have_previous,
+                                                    count + have_previous, chunk_bits);
             bitbuf_append(&hps[hyp].bits, chunk_bits, nbits);
         }
+
+        block[0] = block[count];
+        have_previous = 1;
 
         if (!cfg->bitstream_quality) {
             size_t best_stream_hyp = 0;
@@ -737,6 +714,7 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                         adaptive_init_hypothesis(&hps[hyp], cfg);
                     }
                     pending_conceal_frames = 0;
+                    discarded_since_frame = 0;
                     have_last_pcm = 0;
                     have_last_output = 0;
                     adaptive_no_faw_chunks = 0;
@@ -749,28 +727,26 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
             BitBuffer *bb = &hps[best_stream_hyp].bits;
             if (best_stream_offset > 0) {
                 adaptive_align_drops += (int)best_stream_offset;
+                if (have_last_pcm) discarded_since_frame += (size_t)best_stream_offset;
                 bitbuf_drop(bb, (size_t)best_stream_offset);
             }
             while (bb->len >= FRAME_BITS) {
                 if (faw_errors_at(bb->bits, 0) != 0) {
                     ssize_t next_faw = find_next_faw_offset(bb, FRAME_BITS * 3);
-                    if (next_faw > 0) {
-                        adaptive_sync_bit_drops += (int)next_faw;
-                        if (cfg->conceal_bad_frames && have_last_pcm && cfg->conceal_mode == 1) {
-                            int missing_frames = (int)((next_faw + FRAME_BITS / 2) / FRAME_BITS);
-                            if (missing_frames < 1) {
-                                missing_frames = 1;
-                            }
-                            pending_conceal_frames += missing_frames;
-                            adaptive_bad_frames += missing_frames;
-                        }
-                        bitbuf_drop(bb, (size_t)next_faw);
-                    } else {
-                        adaptive_sync_bit_drops++;
-                        bitbuf_drop(bb, 1);
-                    }
+                    size_t drop = next_faw > 0 ? (size_t)next_faw : 1;
+                    adaptive_sync_bit_drops += (int)drop;
+                    if (have_last_pcm) discarded_since_frame += drop;
+                    bitbuf_drop(bb, drop);
                     continue;
                 }
+                /* Several short alignment corrections can occur during one lost
+                 * frame. Fill only whole frames of discarded bit time. */
+                if (cfg->conceal_bad_frames && cfg->conceal_mode == 1) {
+                    int missing = (int)(discarded_since_frame / FRAME_BITS);
+                    pending_conceal_frames += missing;
+                    adaptive_bad_frames += missing;
+                }
+                discarded_since_frame %= FRAME_BITS;
                 uint8_t body[BODY_BITS];
                 int16_t pcm[PCM_SAMPLES];
                 if (descramble_body_phase(bb->bits, body, cfg->scramble_phase) != 0) {
@@ -799,15 +775,9 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                             );
                             apply_j17_filter(&j17, bridge_pcm);
                             if (write_all(bridge_pcm, sizeof(bridge_pcm)) < 0) {
-                                free(samples);
-                                free(resampled);
-                                free(frontend_alloc);
-                                free(filtered_alloc);
-                                free(raw);
-                                free(chunk_bits);
-                                free(hps);
-                                return 0;
+                                goto cleanup;
                             }
+                            concealed_frames++;
                             remember_pcm_tail(bridge_pcm, last_output);
                             have_last_output = 1;
                         }
@@ -817,14 +787,7 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                     have_last_pcm = 1;
                     apply_j17_filter(&j17, pcm);
                     if (write_all(pcm, sizeof(pcm)) < 0) {
-                        free(samples);
-                        free(resampled);
-                        free(frontend_alloc);
-                        free(filtered_alloc);
-                        free(raw);
-                        free(chunk_bits);
-                        free(hps);
-                        return 0;
+                        goto cleanup;
                     }
                     remember_pcm_tail(pcm, last_output);
                     have_last_output = 1;
@@ -838,15 +801,9 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                     int16_t mute_pcm[PCM_SAMPLES] = {0};
                     apply_j17_filter(&j17, mute_pcm);
                     if (write_all(mute_pcm, sizeof(mute_pcm)) < 0) {
-                        free(samples);
-                        free(resampled);
-                        free(frontend_alloc);
-                        free(filtered_alloc);
-                        free(raw);
-                        free(chunk_bits);
-                        free(hps);
-                        return 0;
+                        goto cleanup;
                     }
+                    concealed_frames++;
                     remember_pcm_tail(mute_pcm, last_output);
                     have_last_output = 1;
                 } else {
@@ -943,11 +900,6 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                 }
             }
         }
-
-        free(samples);
-        free(resampled);
-        free(frontend_alloc);
-        free(filtered_alloc);
     }
 
     if (!cfg->bitstream_quality) {
@@ -963,20 +915,16 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                 );
                 apply_j17_filter(&j17, bridge_pcm);
                 if (write_all(bridge_pcm, sizeof(bridge_pcm)) < 0) {
-                    free(raw);
-                    free(chunk_bits);
-                    free(hps);
-                    return 0;
+                    goto cleanup;
                 }
+                concealed_frames++;
             }
         }
         if (cfg->verbose) {
-            fprintf(stderr, "adaptive_decoded_frames=%d adaptive_bad_frames=%d\n", adaptive_frames, adaptive_bad_frames);
+            fprintf(stderr, "adaptive_decoded_frames=%d adaptive_bad_frames=%d concealed_frames=%zu\n",
+                    adaptive_frames, adaptive_bad_frames, concealed_frames);
         }
-        free(raw);
-        free(chunk_bits);
-        free(hps);
-        return 0;
+        goto cleanup;
     }
 
     int best_error_sum = INT_MAX;
@@ -1019,10 +967,13 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
     report_hyp.bits = best->bits;
     bitstream_quality_report(&report_hyp, cfg);
 
+cleanup:
+    free(input);
+    free(converted);
     free(raw);
     free(chunk_bits);
     free(hps);
-    return 0;
+    return result;
 }
 
 static void bitbuf_append(BitBuffer *bb, const uint8_t *bits, size_t n) {

@@ -689,7 +689,44 @@ Als de zender een Digital Baseband V1.4-compatible station-ID meestuurt, print
 JSON-statusupdates zijn apart instelbaar met `--stats-json FILE` en
 `--stats-json-every N`.
 
+## NICAM-zendkern bouwen op de Raspberry Pi 3
+
+Voer in deze checkout op de Pi `make nicam-tx-lib` uit. Dit bouwt
+`build/libnicam-tx.a` met de lokale C11-compiler en `ar`. De zendkern gebruikt
+alleen de standaard-C-bibliotheek en libm. De Pluto-driver en de Python-tests
+zijn afzonderlijke bouwdoelen.
+
+Voor de latere koppeling met datv-transmitter kan het programma
+`src/nicam_tx/nicam_tx.h` includen en met `build/libnicam-tx.a -lm` linken,
+of `src/nicam_tx/nicam_tx.c` direct meebouwen. Maak per uitzending één encoder
+met `nicam_tx_create(1, 0.4, 6, amplitude, NULL)`. Geef bij elke aanroep van
+`nicam_tx_frame` 32 stereosampleparen door en reserveer in elk van beide
+IQ-uitvoerbuffers 1.456 waarden van het type `int16_t`. De encoder bewaart
+de filtertoestand en DQPSK-fase tussen aanroepen. Sluit af met `nicam_tx_destroy`.
+
 ## Testen zonder SDR's
+
+Met `make test-nicam` bouw je de C-zender en -ontvanger en draai je de offline
+regressietest (C-compiler, libiio en Python 3 met NumPy). De test vergelijkt de
+TX-pulsvorming op 16-bit IQ met directe convolutie, controleert het
+frame-alignmentwoord, de stereoheader en de C0-cyclus, en vergelijkt de ruwe
+RX-bitbeslissingen bij verschillende blokgroottes. Vaste testgevallen voegen
+ruis, frequentieoffset, klokafwijking en een korte onderbreking toe. De uitvoer
+telt bitfouten in uitgelijnde frames, niet-uitlijnbare frames en door de
+ontvanger ingevulde audioframes afzonderlijk.
+
+De referentie voor de stereo-studiolink is [ETSI EN 300 163 V1.2.1](https://www.etsi.org/deliver/etsi_en/300100_300199/300163/01.02.01_60/en_300163v010201p.pdf).
+Het profiel gebruikt 32 kHz stereo met companding, 728 kbit/s en DQPSK met
+roll-off 0,4. De directe RF-draaggolf is de toepassing van deze NICAM-keten
+voor een losse studioverbinding. Laat `NICAM_TX_STATION_ID` leeg voor het
+standaardprofiel. Een ingevulde ID gebruikt een projectspecifieke invulling van
+de gereserveerde additional-data-bits.
+
+De adaptieve ontvanger gebruikt standaard het matched filter.
+`--no-matched-filter` schakelt het expliciet uit, ook bij `--adaptive-fixed`.
+Staat in een bestaand lokaal websdr-profiel `NICAM_RX_MATCHED_FILTER=0`, zet
+dit op `1` om dezelfde filtering als voorheen te behouden.
+
 
 Directe offline test van C-zender naar C-ontvanger:
 

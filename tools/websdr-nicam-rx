@@ -19,7 +19,7 @@ FREQ_HZ="${NICAM_RX_FREQ_HZ:-436000000}"
 SAMPLE_RATE="${NICAM_RX_SAMPLE_RATE:-1456000}"
 PPM="${NICAM_RX_PPM:-0}"
 GAIN="${NICAM_RX_GAIN:-33}"
-MATCHED_FILTER="${NICAM_RX_MATCHED_FILTER:-0}"
+MATCHED_FILTER="${NICAM_RX_MATCHED_FILTER:-1}"
 MATCHED_ROLLOFF="${NICAM_RX_MATCHED_ROLLOFF:-0.4}"
 MATCHED_SPAN_SYMBOLS="${NICAM_RX_MATCHED_SPAN_SYMBOLS:-6}"
 : "${NICAM_RX_STATUS_JSON:=/var/www/html/nicam/nicam-rx-status.json}"
@@ -34,6 +34,8 @@ if [[ "${MATCHED_FILTER}" != "0" ]]; then
     --matched-rolloff "${MATCHED_ROLLOFF}"
     --matched-span-symbols "${MATCHED_SPAN_SYMBOLS}"
   )
+else
+  rx_args+=(--no-matched-filter)
 fi
 
 echo "websdr-nicam-rx: freq=${FREQ_HZ} Hz sample_rate=${SAMPLE_RATE} gain=${GAIN}" >&2

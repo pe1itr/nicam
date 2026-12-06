@@ -108,7 +108,7 @@ run_nicam_rx() {
   local iq_in="-"
   local iq_format=u8
   local verbose=0
-  local matched_filter=0
+  local matched_filter=auto
   local matched_rolloff=0.4
   local matched_span_symbols=6
   local nicam_extra=()
@@ -131,11 +131,13 @@ run_nicam_rx() {
         iq_format="$2"; shift 2 ;;
       --matched-filter)
         matched_filter=1; shift ;;
+      --no-matched-filter)
+        matched_filter=0; shift ;;
       --matched-rolloff)
         matched_rolloff="$2"; shift 2 ;;
       --matched-span-symbols)
         matched_span_symbols="$2"; shift 2 ;;
-      --adaptive-fixed|--bitstream-quality|--matched-filter|--allow-unsupported-modes)
+      --adaptive-fixed|--bitstream-quality|--allow-unsupported-modes)
         nicam_extra+=("$1"); shift ;;
       --timing-search-steps|--chunk-bytes|--carrier-search-hz|--carrier-search-step-hz|--conceal-mode|--stats-every|--stats-json|--stats-json-every|--frontend-lowpass-hz|--adaptive-costas-alpha|--adaptive-gain-mu|--adaptive-omega-relative-limit|--ram-read-start|--ram-read-stride|--max-parity-errors|--max-pcm-step|--lock-max-parity-errors|--lock-confirm-frames|--lock-drop-frames|--max-bad-frames|--conceal-bad-frames|--scramble-phase)
         nicam_extra+=("$1" "$2"); shift 2 ;;
@@ -154,12 +156,14 @@ run_nicam_rx() {
     --sample-rate "${sample_rate}"
     --iq-format "${iq_format}"
   )
-  if [[ "${matched_filter}" != "0" ]]; then
+  if [[ "${matched_filter}" == "1" ]]; then
     nicam_args+=(
       --matched-filter
       --matched-rolloff "${matched_rolloff}"
       --matched-span-symbols "${matched_span_symbols}"
     )
+  elif [[ "${matched_filter}" == "0" ]]; then
+    nicam_args+=(--no-matched-filter)
   fi
   if [[ "${verbose}" != "0" ]]; then
     nicam_args+=(--verbose)

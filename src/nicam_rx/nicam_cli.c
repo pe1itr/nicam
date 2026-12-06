@@ -153,13 +153,10 @@ typedef struct {
     double *taps;
     complexd *tail;
     size_t taps_len;
+    size_t head;
 } MatchedFilter;
 
-typedef struct {
-    double *taps;
-    complexd *tail;
-    size_t taps_len;
-} FrontendFilter;
+typedef MatchedFilter FrontendFilter;
 
 typedef struct {
     int input_rate;
@@ -191,7 +188,7 @@ static uint8_t scramble[BODY_BITS];
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Gebruik: %s [--sample-rate 1456000] [--input-sample-rate HZ] [--iq-format u8|s16] [--frontend-lowpass-hz HZ] [--carrier-search-hz HZ] [--carrier-search-step-hz HZ] [--timing-search-steps N] [--matched-filter] [--adaptive-demod|--adaptive-fixed] [--descramble-phase N|--legacy-descramble] [--ram-read-start N] [--ram-read-stride N] [--lock-confirm-frames N] [--lock-drop-frames N] [--stats-every N] [--stats-json FILE] [--stats-json-every N] [--bitstream-quality] [--verbose]\n"
+            "Gebruik: %s [--sample-rate 1456000] [--input-sample-rate HZ] [--iq-format u8|s16] [--frontend-lowpass-hz HZ] [--carrier-search-hz HZ] [--carrier-search-step-hz HZ] [--timing-search-steps N] [--matched-filter|--no-matched-filter] [--adaptive-demod|--adaptive-fixed] [--descramble-phase N|--legacy-descramble] [--ram-read-start N] [--ram-read-stride N] [--lock-confirm-frames N] [--lock-drop-frames N] [--stats-every N] [--stats-json FILE] [--stats-json-every N] [--bitstream-quality] [--verbose]\n"
             "stdin: interleaved IQ, default rtl_sdr uint8; stdout: stereo s16le 32 kHz\n"
             "default: adaptive-fixed decoder; legacy non-adaptive demod requires -DNICAM_ENABLE_LEGACY_DEMOD=1\n",
             argv0);
@@ -211,7 +208,7 @@ static int parse_args(int argc, char **argv, Config *cfg) {
     cfg->carrier_search_step_hz = 0;
     cfg->timing_search_steps = 8;
     cfg->chunk_bytes = 32768;
-    cfg->matched_filter = 0;
+    cfg->matched_filter = -1;
     cfg->matched_rolloff = 0.4;
     cfg->matched_span_symbols = 6;
     cfg->adaptive_demod = 0;
@@ -269,13 +266,13 @@ static int parse_args(int argc, char **argv, Config *cfg) {
             cfg->chunk_bytes = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--matched-filter") == 0) {
             cfg->matched_filter = 1;
+        } else if (strcmp(argv[i], "--no-matched-filter") == 0) {
+            cfg->matched_filter = 0;
         } else if (strcmp(argv[i], "--adaptive-demod") == 0) {
             cfg->adaptive_demod = 1;
-            cfg->matched_filter = 1;
         } else if (strcmp(argv[i], "--adaptive-fixed") == 0) {
             cfg->adaptive_demod = 1;
             cfg->adaptive_fixed = 1;
-            cfg->matched_filter = 1;
         } else if (strcmp(argv[i], "--matched-rolloff") == 0 && i + 1 < argc) {
             cfg->matched_rolloff = atof(argv[++i]);
         } else if (strcmp(argv[i], "--matched-span-symbols") == 0 && i + 1 < argc) {
@@ -431,9 +428,9 @@ int main(int argc, char **argv) {
     if (!cfg.adaptive_demod) {
         cfg.adaptive_demod = 1;
         cfg.adaptive_fixed = 1;
-        cfg.matched_filter = 1;
     }
 #endif
+    if (cfg.matched_filter < 0) cfg.matched_filter = cfg.adaptive_demod;
     FrontendFilter frontend;
     if (init_frontend_filter(&frontend, &cfg) != 0) {
         fprintf(stderr, "frontend filter initialisatie mislukt\n");
@@ -568,7 +565,7 @@ int main(int argc, char **argv) {
                 free(resampled);
                 continue;
             }
-            filter_frontend_stream(&frontend, resampled, resampled_count, frontend_alloc);
+            filter_iq_stream(&frontend, resampled, resampled_count, frontend_alloc);
             frontend_out = frontend_alloc;
         }
         complexd *filtered = frontend_out;

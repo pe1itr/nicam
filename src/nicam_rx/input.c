@@ -18,14 +18,8 @@ static int read_exactish(uint8_t *buf, size_t bytes) {
     }
     return (int)got;
 }
-static size_t raw_to_samples(const uint8_t *raw, size_t raw_bytes, const Config *cfg, complexd **out) {
-    size_t iq_samples = cfg->iq_format == IQ_FORMAT_S16 ? raw_bytes / 4 : raw_bytes / 2;
-    complexd *samples = (complexd *)malloc(iq_samples * sizeof(complexd));
-    if (samples == NULL) {
-        *out = NULL;
-        return 0;
-    }
-
+static size_t convert_iq(const uint8_t *raw, size_t raw_bytes, const Config *cfg, complexd *samples) {
+    size_t iq_samples = raw_bytes / (cfg->iq_format == IQ_FORMAT_S16 ? 4 : 2);
     if (cfg->iq_format == IQ_FORMAT_S16) {
         const int16_t *raw_samples = (const int16_t *)raw;
         for (size_t i = 0; i < iq_samples; i++) {
@@ -39,6 +33,12 @@ static size_t raw_to_samples(const uint8_t *raw, size_t raw_bytes, const Config 
         }
     }
 
-    *out = samples;
     return iq_samples;
 }
+#if NICAM_ENABLE_LEGACY_DEMOD
+static size_t raw_to_samples(const uint8_t *raw, size_t bytes, const Config *cfg, complexd **out) {
+    size_t count = bytes / (cfg->iq_format == IQ_FORMAT_S16 ? 4 : 2);
+    *out = calloc(count, sizeof(complexd));
+    return *out ? convert_iq(raw, bytes, cfg, *out) : 0;
+}
+#endif

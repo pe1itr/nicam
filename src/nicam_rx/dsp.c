@@ -71,7 +71,7 @@ static int init_matched_filter(MatchedFilter *mf, const Config *cfg) {
     int half = span * cfg->sps / 2;
     size_t taps_len = (size_t)(2 * half + 1);
     double *taps = (double *)malloc(taps_len * sizeof(double));
-    complexd *tail = (complexd *)calloc(taps_len > 0 ? taps_len - 1 : 0, sizeof(complexd));
+    complexd *tail = (complexd *)calloc(2 * taps_len, sizeof(complexd));
     if (taps == NULL || (taps_len > 1 && tail == NULL)) {
         free(taps);
         free(tail);
@@ -145,7 +145,7 @@ static int init_frontend_filter(FrontendFilter *ff, const Config *cfg) {
     int half = span / 2;
     size_t taps_len = (size_t)(2 * half + 1);
     double *taps = (double *)malloc(taps_len * sizeof(double));
-    complexd *tail = (complexd *)calloc(taps_len > 0 ? taps_len - 1 : 0, sizeof(complexd));
+    complexd *tail = (complexd *)calloc(2 * taps_len, sizeof(complexd));
     if (taps == NULL || (taps_len > 1 && tail == NULL)) {
         free(taps);
         free(tail);
@@ -190,82 +190,21 @@ static void free_frontend_filter(FrontendFilter *ff) {
     ff->taps_len = 0;
 }
 
-static void filter_frontend_stream(FrontendFilter *ff, const complexd *in, size_t samples, complexd *out) {
-    if (ff->taps_len == 0) {
-        memcpy(out, in, samples * sizeof(complexd));
-        return;
-    }
-    size_t tail_len = ff->taps_len - 1;
-    size_t padded_len = tail_len + samples;
-    complexd *padded = (complexd *)malloc(padded_len * sizeof(complexd));
-    if (padded == NULL) {
-        memset(out, 0, samples * sizeof(complexd));
-        return;
-    }
-    if (tail_len > 0) {
-        memcpy(padded, ff->tail, tail_len * sizeof(complexd));
-    }
-    memcpy(padded + tail_len, in, samples * sizeof(complexd));
-
-    for (size_t n = 0; n < samples; n++) {
-        size_t y_index = tail_len + n;
-        double re = 0.0;
-        double im = 0.0;
-        for (size_t k = 0; k < ff->taps_len; k++) {
-            if (y_index < k) {
-                break;
-            }
-            size_t x_index = y_index - k;
-            if (x_index >= padded_len) {
-                continue;
-            }
-            double tap = ff->taps[k];
-            re += padded[x_index].re * tap;
-            im += padded[x_index].im * tap;
+/* Both FIR designs have odd length and symmetric real coefficients.
+ * Mirroring the delay line keeps each window contiguous across wraparound. */
+static void filter_iq_stream(MatchedFilter *f, const complexd *in, size_t count, complexd *out) {
+    size_t length = f->taps_len;
+    size_t mid = length / 2;
+    for (size_t n = 0; n < count; n++) {
+        f->head = f->head ? f->head - 1 : length - 1;
+        complexd *window = f->tail + f->head;
+        window[0] = window[length] = in[n];
+        complexd sum = {window[mid].re * f->taps[mid], window[mid].im * f->taps[mid]};
+        for (size_t j = 0; j < mid; j++) {
+            size_t k = length - 1 - j;
+            sum.re += f->taps[j] * (window[j].re + window[k].re);
+            sum.im += f->taps[j] * (window[j].im + window[k].im);
         }
-        out[n].re = re;
-        out[n].im = im;
+        out[n] = sum;
     }
-    if (tail_len > 0) {
-        memcpy(ff->tail, padded + samples, tail_len * sizeof(complexd));
-    }
-    free(padded);
-}
-static void filter_iq_stream(MatchedFilter *mf, const complexd *in, size_t samples, complexd *out) {
-    size_t tail_len = mf->taps_len - 1;
-    size_t padded_len = tail_len + samples;
-    complexd *padded = (complexd *)malloc(padded_len * sizeof(complexd));
-    if (padded == NULL) {
-        memset(out, 0, samples * sizeof(complexd));
-        return;
-    }
-    if (tail_len > 0) {
-        memcpy(padded, mf->tail, tail_len * sizeof(complexd));
-    }
-    memcpy(padded + tail_len, in, samples * sizeof(complexd));
-
-    for (size_t n = 0; n < samples; n++) {
-        size_t y_index = tail_len + n;
-        double re = 0.0;
-        double im = 0.0;
-        for (size_t k = 0; k < mf->taps_len; k++) {
-            if (y_index < k) {
-                break;
-            }
-            size_t x_index = y_index - k;
-            if (x_index >= padded_len) {
-                continue;
-            }
-            double tap = mf->taps[k];
-            re += padded[x_index].re * tap;
-            im += padded[x_index].im * tap;
-        }
-        out[n].re = re;
-        out[n].im = im;
-    }
-
-    if (tail_len > 0) {
-        memcpy(mf->tail, padded + samples, tail_len * sizeof(complexd));
-    }
-    free(padded);
 }
