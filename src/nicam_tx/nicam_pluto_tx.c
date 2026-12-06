@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "nicam_tx.h"
+#include "../metadata/uecp.h"
+#include "../metadata/uecp_udp.h"
+#include <sys/socket.h>
 
 #include <ctype.h>
 #include <errno.h>
@@ -57,7 +60,11 @@ typedef struct {
     int pcm_timeout_ms;
     int seconds;
     SourceMode source;
-    char station_id[9];
+    char station_id[9], ps_snapshot[9], radiotext[65];
+    const char *uecp_in;
+    int uecp_fd, metadata_enabled;
+    uint8_t rt_packet[UECP_WIRE_MAX];
+    size_t rt_length;
 } Config;
 
 typedef struct {
@@ -126,7 +133,7 @@ static void usage(const char *prog) {
             "[--tx-gain DB] [--rf-bandwidth HZ] "
             "[--tx-amplitude A] [--nicam-rf-level 0..1023] [--tone-hz HZ] "
             "[--pulse-rolloff R] [--pulse-span-symbols N] [--no-pulse-shape] "
-            "[--buffer-frames N] [--kernel-buffers N] [--station-id TEXT] "
+            "[--buffer-frames N] [--kernel-buffers N] [--station-id TEXT] [--radiotext TEXT] [--uecp-in IPv4:port] "
             "[--status-every N] [--pcm-timeout-ms N] [--seconds N] "
             "[--iq-out FILE] [--no-realtime]\n",
             prog);
@@ -686,7 +693,29 @@ static void generate_frame(
         memset(pcm, 0, sizeof(pcm));
     }
 
-    nicam_tx_frame(encoder, pcm, iq_i, iq_q);
+    if (!cfg->metadata_enabled) {
+        nicam_tx_frame(encoder, pcm, iq_i, iq_q);
+        return;
+    }
+    unsigned slot = frame_index % 240;
+    if (slot == 0) {
+        /* Bound work even on a busy UDP port. Snapshot a whole packet so a
+         * changing title cannot tear across NICAM frames. */
+        for (int k = 0; cfg->uecp_fd >= 0 && k < 64; ++k) {
+            uint8_t packet[UECP_WIRE_MAX+1];
+            ssize_t n = recv(cfg->uecp_fd, packet, sizeof(packet), MSG_DONTWAIT);
+            if (n < 0) break;
+            UecpFields fields;
+            if (!uecp_read(packet, (size_t)n, &fields)) continue;
+            if (fields.ps_present) memcpy(cfg->station_id, fields.ps, sizeof(fields.ps));
+            if (fields.rt_present) strcpy(cfg->radiotext, fields.rt);
+        }
+        cfg->rt_length = uecp_write_rt(cfg->radiotext, cfg->rt_packet);
+        if (frame_index % 960 == 0)
+            snprintf(cfg->ps_snapshot, sizeof(cfg->ps_snapshot), "%-8.8s", cfg->station_id);
+    }
+    int byte = (slot % 2 && slot/2 < cfg->rt_length) ? cfg->rt_packet[slot/2] : -1;
+    nicam_tx_frame_metadata(encoder, cfg->ps_snapshot, byte, pcm, iq_i, iq_q);
 }
 
 static int parse_args(int argc, char **argv, Config *cfg) {
@@ -771,6 +800,16 @@ static int parse_args(int argc, char **argv, Config *cfg) {
             cfg->pcm_timeout_ms = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) {
             cfg->seconds = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--uecp-in") == 0 && i + 1 < argc) {
+            cfg->uecp_in = argv[++i];
+            cfg->metadata_enabled = 1;
+        } else if (strcmp(argv[i], "--radiotext") == 0 && i + 1 < argc) {
+            const char *rt = argv[++i];
+            if (strlen(rt) > 64) return -1;
+            for (const unsigned char *c = (const unsigned char *)rt; *c; ++c)
+                if (*c < 32 || *c > 126) return -1;
+            strcpy(cfg->radiotext, rt);
+            cfg->metadata_enabled = 1;
         } else if (strcmp(argv[i], "--station-id") == 0 && i + 1 < argc) {
             snprintf(cfg->station_id, sizeof(cfg->station_id), "%-8.8s", argv[++i]);
         } else if (strcmp(argv[i], "--source") == 0 && i + 1 < argc) {
@@ -866,11 +905,15 @@ static int run_iq_file(Config *cfg, FILE *pcm_fp) {
 }
 
 int main(int argc, char **argv) {
-    Config cfg;
+    Config cfg = {.uecp_fd=-1};
     if (parse_args(argc, argv, &cfg) < 0) {
         return 2;
     }
 
+    if (cfg.uecp_in && (cfg.uecp_fd = uecp_socket(cfg.uecp_in, 1)) < 0) {
+        perror("UECP input");
+        return 2;
+    }
     install_signal_handlers();
 
     FILE *pcm_fp = stdin;

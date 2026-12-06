@@ -597,6 +597,9 @@ static void write_status_json(
     fprintf(fp, "  \"omega\": %.9f,\n", st->omega);
     fprintf(fp, "  \"station_id\": ");
     json_write_string(fp, station_id->displayed);
+    fprintf(fp, ",\n  \"radiotext\": ");
+    if (station_id->have_rt) json_write_string(fp, station_id->rt.text);
+    else fprintf(fp, "null");
     fprintf(fp, ",\n");
     fprintf(fp, "  \"station_cycles\": %u\n", station_id->cycles);
     fprintf(fp, "}\n");
@@ -718,6 +721,8 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                     have_last_pcm = 0;
                     have_last_output = 0;
                     adaptive_no_faw_chunks = 0;
+                    station_id.rt.used = 0;
+                    station_id.have_sent = 0;
                     adaptive_resets++;
                     continue;
                 }
@@ -760,7 +765,7 @@ static int run_adaptive_quality(const Config *cfg, FrontendFilter *frontend, Mat
                 int pcm_step = pcm_max_step(pcm, last_output, have_last_output);
                 int pcm_continuity_ok = cfg->max_pcm_step <= 0 || !have_last_output || pcm_step <= cfg->max_pcm_step;
                 if (mode_supported && parity_errors <= cfg->max_parity_errors && pcm_continuity_ok) {
-                    station_id_update(&station_id, body);
+                    station_id_update(&station_id, body, cfg->uecp_fd);
                     if (pending_conceal_frames > 0 && have_last_output) {
                         int16_t bridge_pcm[PCM_SAMPLES];
                         int16_t bridge_start[2] = {last_output[0], last_output[1]};

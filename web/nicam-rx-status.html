@@ -94,6 +94,8 @@
       <div class="tile">
         <div class="label">Station ID</div>
         <div id="station_id" class="value">-</div>
+        <div class="label">RadioText</div>
+        <div id="radiotext" class="value">-</div>
       </div>
       <div class="tile">
         <div class="label">Slicer confidence</div>
@@ -170,6 +172,7 @@
         const status = deriveStatus(data);
         locked.textContent = status.label;
         locked.className = `value ${status.className}`;
+        setText("radiotext", data.radiotext || "-");
         setText("station_id", (data.station_id || "").trim() || "-");
         setText("slicer_conf", formatValue("slicer_conf", data.slicer_conf));
         setText("bad_frame_rate", formatValue("bad_frame_rate", data.bad_frame_rate));

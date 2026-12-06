@@ -82,6 +82,7 @@ fi
 if [[ "${NICAM_TX_PULSE_SHAPE}" == "0" ]]; then
   native_args+=(--no-pulse-shape)
 fi
+if [[ -n "${NICAM_TX_UECP_IN:-}" ]]; then native_args+=(--uecp-in "${NICAM_TX_UECP_IN}"); fi
 if [[ -n "${NICAM_TX_STATION_ID}" ]]; then
   native_args+=(--station-id "${NICAM_TX_STATION_ID}")
 fi

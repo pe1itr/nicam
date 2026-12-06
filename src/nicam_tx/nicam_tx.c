@@ -311,10 +311,16 @@ static void station_id_bits(const char station_id[9], uint64_t frame_index, uint
     }
 }
 
-static void build_frame_bits(const uint8_t scramble[BODY_BITS], const uint8_t payload[PAYLOAD_BITS], uint64_t frame_index, const char station_id[9], uint8_t bits[FRAME_BITS]) {
+static void build_frame_bits(const uint8_t scramble[BODY_BITS], const uint8_t payload[PAYLOAD_BITS], uint64_t frame_index, const char station_id[9], int uecp_byte, uint8_t bits[FRAME_BITS]) {
     uint8_t body[BODY_BITS];
     uint8_t ad[11];
-    station_id_bits(station_id, frame_index, ad);
+    if (uecp_byte<0) {
+        station_id_bits(station_id, frame_index, ad);
+    } else {
+        /* Private studio-link profile. AD10 distinguishes a UECP octet
+         * from a printable legacy station-ID character. */
+        for (int bit=0;bit<11;bit++) ad[bit]=((0x400|uecp_byte)>>bit)&1;
+    }
 
     body[0] = ((frame_index % 16) < 8) ? 1 : 0;
     body[1] = 0;
@@ -405,7 +411,7 @@ nicam_tx *nicam_tx_create(int pulse_shape, double rolloff, int span,
     return tx;
 }
 
-void nicam_tx_frame(nicam_tx *tx, const int16_t pcm[NICAM_TX_PCM_VALUES],
+void nicam_tx_frame_metadata(nicam_tx *tx, const char ps[9], int uecp_byte, const int16_t pcm[NICAM_TX_PCM_VALUES],
                     int16_t i[NICAM_TX_IQ_SAMPLES], int16_t q[NICAM_TX_IQ_SAMPLES]) {
     int16_t emphasized[NICAM_TX_PCM_VALUES];
     uint8_t payload[PAYLOAD_BITS];
@@ -413,6 +419,11 @@ void nicam_tx_frame(nicam_tx *tx, const int16_t pcm[NICAM_TX_PCM_VALUES],
     memcpy(emphasized, pcm, sizeof(emphasized));
     j17_process(&tx->j17, emphasized);
     encode_payload(emphasized, payload);
-    build_frame_bits(tx->scramble, payload, tx->frame_index++, tx->station_id, bits);
+    build_frame_bits(tx->scramble, payload, tx->frame_index++, ps, uecp_byte, bits);
     modulate_frame(bits, &tx->phase_quarter, &tx->shaper, tx->amplitude, i, q);
+}
+
+void nicam_tx_frame(nicam_tx *tx, const int16_t pcm[NICAM_TX_PCM_VALUES],
+                    int16_t i[NICAM_TX_IQ_SAMPLES], int16_t q[NICAM_TX_IQ_SAMPLES]) {
+    nicam_tx_frame_metadata(tx,tx->station_id,-1,pcm,i,q);
 }

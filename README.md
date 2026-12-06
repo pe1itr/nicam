@@ -262,6 +262,34 @@ Normaal starten op `tim` met de profieldefaults:
 tools/tim-nicam-tx
 ```
 
+**PS en RadioText voor de studioverbinding.** Zet in het TX-profiel
+`NICAM_TX_UECP_IN=0.0.0.0:5006` en stuur UECP 5.1 over UDP naar die poort.
+De ontvanger accepteert één frame per datagram met PS (MEC 02), vervangende
+RadioText (MEC 0A), of beide. Gebruik globaal adres 0000, dataset 0/1/255,
+service 0/1 en voor RT besturingsbyte 01. PS is acht afdrukbare ASCII-tekens,
+met spaties aangevuld. RT bevat maximaal 64 afdrukbare ASCII-tekens, bijvoorbeeld
+`Artiest - Titel`. Een enkele carriage return wist de tekst. De laatste ontvangen
+velden blijven actief tot een nieuwe waarde binnenkomt of de zender herstart.
+Voor een vaste testtekst kan de C-zender ook `--radiotext 'Artiest - Titel'` gebruiken.
+
+Bij ontvangst verschijnt elke gewijzigde titel als `radiotext=...` op stderr en in
+het status-JSON als `radiotext` (`null` tot de eerste geldige tekst).
+Met bijvoorbeeld `NICAM_RX_UECP_OUT=192.168.1.50:5006` in het RX-profiel
+stuurt de Pi een gewijzigd RT-bericht via UDP naar de lokale RDS-encoder.
+Vul het werkelijke IPv4-adres en de poort van die encoder in. PS identificeert de
+NICAM-bron in `station_id`; de lokale FM-stationsnaam blijft bij de RDS-encoder.
+De C-opties zijn `--uecp-in IPv4:poort` en `--uecp-out IPv4:poort`.
+Beide netwerkfuncties staan standaard uit.
+
+Zie de [protocol- en integratiereferentie voor ontvangers zoals linrad_dvb](src/metadata/README.md).
+Dit is hetzelfde private studiolaagformaat als bij datv-transmitter. Na
+descrambling betekent AD10=0 de gebruikelijke stations-ID (positie in AD0–2,
+ASCII in AD3–10). Een positie duurt 120 ms. Bij AD10=1 en AD9–8=0 bevatten
+AD0–7 één UECP-byte, minst significante bit in AD0. Elke 240 ms start een
+compleet RT-frame met byte stuffing en CRC. PS en UECP delen afwisselende
+NICAM-frames tijdens het bericht. De ontvanger controleert framing, lengte
+en CRC en stuurt uitsluitend geldige vervangende RT door.
+
 Digital Baseband V1.4-compatible station-ID in de NICAM additional-data bits:
 
 ```sh

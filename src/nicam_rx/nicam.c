@@ -25,7 +25,23 @@ static void station_id_init(StationIdState *state) {
     state->last_pos = -1;
 }
 
-static void station_id_update(StationIdState *state, const uint8_t ctrl16[16]) {
+static void station_id_update(StationIdState *state, const uint8_t ctrl16[16], int uecp_fd) {
+    if (ctrl16[15]) {
+        uint16_t ad = 0;
+        for (int bit = 0; bit < 11; ++bit) ad |= ctrl16[5+bit] << bit;
+        size_t length = nicam_rt_feed(&state->rt, ad);
+        if (!length) return;
+        if (!state->have_rt || strcmp(state->last_text, state->rt.text)) {
+            strcpy(state->last_text, state->rt.text);
+            state->have_rt = 1;
+            state->have_sent = 0;
+            fprintf(stderr, "radiotext=%s\n", state->rt.text);
+        }
+        if (uecp_fd >= 0 && !state->have_sent &&
+            send(uecp_fd, state->rt.packet, length, MSG_DONTWAIT) == (ssize_t)length)
+            state->have_sent = 1;
+        return;
+    }
     int pos = (ctrl16[5] & 1U) | ((ctrl16[6] & 1U) << 1) | ((ctrl16[7] & 1U) << 2);
     int ch = 0;
     for (int bit = 0; bit < 8; bit++) {

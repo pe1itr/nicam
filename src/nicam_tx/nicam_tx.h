@@ -27,6 +27,12 @@ void nicam_tx_destroy(nicam_tx *tx);
 void nicam_tx_frame(nicam_tx *tx, const int16_t pcm[NICAM_TX_PCM_VALUES],
                     int16_t i[NICAM_TX_IQ_SAMPLES], int16_t q[NICAM_TX_IQ_SAMPLES]);
 
+/* Same audio coding with live metadata. Pass -1 to emit the current PS
+ * position, or 0..255 to carry one framed UECP byte in the AD field. */
+void nicam_tx_frame_metadata(nicam_tx *tx, const char ps[9], int uecp_byte,
+                             const int16_t pcm[NICAM_TX_PCM_VALUES],
+                             int16_t i[NICAM_TX_IQ_SAMPLES], int16_t q[NICAM_TX_IQ_SAMPLES]);
+
 #ifdef __cplusplus
 }
 #endif

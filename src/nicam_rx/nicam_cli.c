@@ -1,3 +1,6 @@
+#include "../metadata/uecp.h"
+#include "../metadata/uecp_udp.h"
+#include <sys/socket.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -67,6 +70,8 @@ typedef struct {
     int scramble_phase;
     int allow_unsupported_modes;
     const char *stats_json_path;
+    const char *uecp_out;
+    int uecp_fd;
 } Config;
 
 enum {
@@ -176,6 +181,9 @@ typedef struct {
 } J17Filter;
 
 typedef struct {
+    NicamRtDecoder rt;
+    char last_text[65];
+    int have_rt, have_sent;
     unsigned counts[8][95];
     char displayed[9];
     int last_pos;
@@ -188,7 +196,7 @@ static uint8_t scramble[BODY_BITS];
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "Gebruik: %s [--sample-rate 1456000] [--input-sample-rate HZ] [--iq-format u8|s16] [--frontend-lowpass-hz HZ] [--carrier-search-hz HZ] [--carrier-search-step-hz HZ] [--timing-search-steps N] [--matched-filter|--no-matched-filter] [--adaptive-demod|--adaptive-fixed] [--descramble-phase N|--legacy-descramble] [--ram-read-start N] [--ram-read-stride N] [--lock-confirm-frames N] [--lock-drop-frames N] [--stats-every N] [--stats-json FILE] [--stats-json-every N] [--bitstream-quality] [--verbose]\n"
+            "Gebruik: %s [--sample-rate 1456000] [--input-sample-rate HZ] [--iq-format u8|s16] [--frontend-lowpass-hz HZ] [--carrier-search-hz HZ] [--carrier-search-step-hz HZ] [--timing-search-steps N] [--matched-filter|--no-matched-filter] [--adaptive-demod|--adaptive-fixed] [--descramble-phase N|--legacy-descramble] [--ram-read-start N] [--ram-read-stride N] [--lock-confirm-frames N] [--lock-drop-frames N] [--stats-every N] [--uecp-out IPv4:port] [--stats-json FILE] [--stats-json-every N] [--bitstream-quality] [--verbose]\n"
             "stdin: interleaved IQ, default rtl_sdr uint8; stdout: stereo s16le 32 kHz\n"
             "default: adaptive-fixed decoder; legacy non-adaptive demod requires -DNICAM_ENABLE_LEGACY_DEMOD=1\n",
             argv0);
@@ -229,6 +237,8 @@ static int parse_args(int argc, char **argv, Config *cfg) {
     cfg->scramble_phase = 0;
     cfg->allow_unsupported_modes = 0;
     cfg->stats_json_path = NULL;
+    cfg->uecp_out = NULL;
+    cfg->uecp_fd = -1;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--sample-rate") == 0 && i + 1 < argc) {
@@ -321,6 +331,8 @@ static int parse_args(int argc, char **argv, Config *cfg) {
             cfg->scramble_phase = -LEGACY_SCRAMBLE_PHASE;
         } else if (strcmp(argv[i], "--allow-unsupported-modes") == 0) {
             cfg->allow_unsupported_modes = 1;
+        } else if (strcmp(argv[i], "--uecp-out") == 0 && i + 1 < argc) {
+            cfg->uecp_out = argv[++i];
         } else if (strcmp(argv[i], "--stats-json") == 0 && i + 1 < argc) {
             cfg->stats_json_path = argv[++i];
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -403,7 +415,7 @@ static int decode_payload_pcm(
     int ram_read_stride
 );
 static void station_id_init(StationIdState *state);
-static void station_id_update(StationIdState *state, const uint8_t ctrl16[16]);
+static void station_id_update(StationIdState *state, const uint8_t ctrl16[16], int uecp_fd);
 static int write_all(const void *data, size_t bytes);
 static PatternScan scan_pattern(const uint8_t *bits, size_t len, const uint8_t pattern[8]);
 static void bitstream_quality_report(const HypothesisState *hyp, const Config *cfg);
@@ -421,6 +433,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (parsed < 0) {
+        return 2;
+    }
+    if (cfg.uecp_out && (cfg.uecp_fd = uecp_socket(cfg.uecp_out, 0)) < 0) {
+        perror("UECP output");
         return 2;
     }
     init_scramble();
@@ -831,7 +847,7 @@ int main(int argc, char **argv) {
                 memset(pcm, 0, sizeof(pcm));
             }
             if (parity_ok) {
-                station_id_update(&station_id, ctrl16);
+                station_id_update(&station_id, ctrl16, cfg.uecp_fd);
                 lock_bad_streak = 0;
                 lock_sync_miss = 0;
                 memcpy(last_pcm, pcm, sizeof(pcm));

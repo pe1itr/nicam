@@ -77,7 +77,7 @@ def check_bits(actual, expected, dropout):
 
 def test(directory):
     cc = shlex.split(os.environ.get('CC', 'cc'))
-    for probe, libs in [('nicam_rrc', []), ('nicam_bits', [])]:
+    for probe, libs in [('nicam_rrc', []), ('nicam_bits', [ROOT / 'src/metadata/uecp.c', ROOT / 'src/metadata/uecp_udp.c'])]:
         run(cc + ['-O3', '-std=c11', ROOT / 'tests' / (probe + '.c'), '-o',
                   directory / probe] + libs + ['-lm'])
     run([directory / 'nicam_rrc'])

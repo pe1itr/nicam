@@ -28,6 +28,7 @@ MATCHED_SPAN_SYMBOLS="${NICAM_RX_MATCHED_SPAN_SYMBOLS:-6}"
 export NICAM_RX_STATUS_JSON NICAM_RX_STATUS_EVERY
 
 rx_args=()
+if [[ -n "${NICAM_RX_UECP_OUT:-}" ]]; then rx_args+=(--uecp-out "${NICAM_RX_UECP_OUT}"); fi
 if [[ "${MATCHED_FILTER}" != "0" ]]; then
   rx_args+=(
     --matched-filter
